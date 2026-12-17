@@ -196,17 +196,20 @@ func (ms *MemoryStorage) Append(entries []Entry) error {
 	return nil
 }
 
-// TailEntries returns copies of up to n of the most recent entries (without
-// data), for introspection.
-func (ms *MemoryStorage) TailEntries(n int) []Entry {
+// RangeEntries returns copies of the entries with lo <= index <= hi that are
+// still in memory (sharing the data slices), for introspection.
+func (ms *MemoryStorage) RangeEntries(lo, hi uint64) []Entry {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
-	start := len(ms.ents) - n
-	if start < 1 {
-		start = 1
+	offset := ms.ents[0].Index
+	last := offset + uint64(len(ms.ents)) - 1
+	lo = max(lo, offset+1)
+	hi = min(hi, last)
+	if lo > hi {
+		return nil
 	}
-	out := make([]Entry, 0, len(ms.ents)-start)
-	for _, e := range ms.ents[start:] {
+	out := make([]Entry, 0, hi-lo+1)
+	for _, e := range ms.ents[lo-offset : hi-offset+1] {
 		out = append(out, Entry{Term: e.Term, Index: e.Index, Type: e.Type, Data: e.Data})
 	}
 	return out

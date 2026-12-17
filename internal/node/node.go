@@ -147,9 +147,15 @@ type Node struct {
 	readSeq       uint64
 	snapshotting  bool
 	lastSnapIndex uint64
-	lastPublish   time.Time
-	isLeader      bool
-	lead          uint64
+	// Snapshot installation runs in the background so that the loop keeps
+	// answering heartbeats; committed entries wait in backlog meanwhile.
+	restoring   bool
+	queuedSnap  *raft.SnapshotMeta // a newer snapshot that arrived meanwhile
+	backlog     []raft.Entry
+	fatal       error // set by a background completion; stops the loop
+	lastPublish time.Time
+	isLeader    bool
+	lead        uint64
 
 	status  atomic.Pointer[Status]
 	failure atomic.Pointer[string]
@@ -419,6 +425,9 @@ func (n *Node) onSoftState(ss *raft.SoftState) {
 }
 
 func (n *Node) handleReady() error {
+	if n.fatal != nil {
+		return n.fatal
+	}
 	for n.rn.HasReady() {
 		rd := n.rn.Ready()
 		if rd.SoftState != nil {
@@ -430,11 +439,14 @@ func (n *Node) handleReady() error {
 		}
 		if !rd.Snapshot.IsEmpty() {
 			meta := rd.Snapshot.Meta
-			path := n.fsm.SnapshotPath(meta.Index, meta.Term)
-			if err := n.fsm.Restore(path, meta.Index, meta.Term); err != nil {
-				return fmt.Errorf("install snapshot %d: %w", meta.Index, err)
+			if n.restoring {
+				// Install the newest snapshot next; it supersedes any
+				// entries buffered behind the current one.
+				n.queuedSnap = &meta
+				n.backlog = dropThrough(n.backlog, meta.Index)
+			} else {
+				n.startRestore(meta)
 			}
-			n.lastSnapIndex = meta.Index
 		}
 		if n.tr != nil {
 			msgs := rd.Messages[:0:0]
@@ -447,29 +459,11 @@ func (n *Node) handleReady() error {
 			}
 			n.tr.Send(msgs)
 		}
-		if len(rd.CommittedEntries) > 0 {
-			start := time.Now()
-			results, err := n.fsm.Apply(rd.CommittedEntries)
-			if err != nil {
-				return err
-			}
-			if n.cfg.Hooks.OnApply != nil {
-				n.cfg.Hooks.OnApply(len(rd.CommittedEntries), time.Since(start))
-			}
-			for _, r := range results {
-				p, ok := n.pending[r.Index]
-				if !ok {
-					continue
-				}
-				delete(n.pending, r.Index)
-				if p.term != r.Term {
-					p.done <- proposeResult{err: ErrLeadershipChanged}
-					continue
-				}
-				p.done <- proposeResult{res: r}
-			}
+		if n.restoring {
+			n.backlog = append(n.backlog, rd.CommittedEntries...)
+		} else if err := n.applyCommitted(rd.CommittedEntries); err != nil {
+			return err
 		}
-		applied := n.fsm.Applied()
 		for _, rs := range rd.ReadStates {
 			reqs := n.reads[string(rs.RequestCtx)]
 			delete(n.reads, string(rs.RequestCtx))
@@ -478,26 +472,111 @@ func (n *Node) handleReady() error {
 				n.waitApply = append(n.waitApply, r)
 			}
 		}
-		if len(n.waitApply) > 0 {
-			keep := n.waitApply[:0]
-			for _, r := range n.waitApply {
-				if r.index <= applied {
-					r.done <- readResult{index: r.index}
-				} else {
-					keep = append(keep, r)
-				}
-			}
-			n.waitApply = keep
-		}
+		n.releaseReads()
 		n.rn.Advance(rd)
 	}
 	n.maybeSnapshot()
 	return nil
 }
 
+// applyCommitted applies entries to the state machine and completes the
+// local proposals they carry.
+func (n *Node) applyCommitted(ents []raft.Entry) error {
+	if len(ents) == 0 {
+		return nil
+	}
+	start := time.Now()
+	results, err := n.fsm.Apply(ents)
+	if err != nil {
+		return err
+	}
+	if n.cfg.Hooks.OnApply != nil {
+		n.cfg.Hooks.OnApply(len(ents), time.Since(start))
+	}
+	for _, r := range results {
+		p, ok := n.pending[r.Index]
+		if !ok {
+			continue
+		}
+		delete(n.pending, r.Index)
+		if p.term != r.Term {
+			p.done <- proposeResult{err: ErrLeadershipChanged}
+			continue
+		}
+		p.done <- proposeResult{res: r}
+	}
+	return nil
+}
+
+// releaseReads completes linearizable reads whose index has been applied.
+func (n *Node) releaseReads() {
+	if len(n.waitApply) == 0 {
+		return
+	}
+	applied := n.fsm.Applied()
+	keep := n.waitApply[:0]
+	for _, r := range n.waitApply {
+		if r.index <= applied {
+			r.done <- readResult{index: r.index}
+		} else {
+			keep = append(keep, r)
+		}
+	}
+	n.waitApply = keep
+}
+
+// startRestore installs a snapshot into the state machine in the background.
+// The Raft log already holds the snapshot, so the loop keeps ticking,
+// answering heartbeats and accepting appends; applying waits.
+func (n *Node) startRestore(meta raft.SnapshotMeta) {
+	n.restoring = true
+	n.backlog = dropThrough(n.backlog, meta.Index)
+	path := n.fsm.SnapshotPath(meta.Index, meta.Term)
+	n.bg.Add(1)
+	go func() {
+		defer n.bg.Done()
+		start := time.Now()
+		err := n.fsm.Restore(path, meta.Index, meta.Term)
+		n.enqueueLocal(func() { n.restoreDone(meta, err, time.Since(start)) })
+	}()
+}
+
+// restoreDone runs on the loop when a background install finishes.
+func (n *Node) restoreDone(meta raft.SnapshotMeta, err error, dur time.Duration) {
+	if err != nil {
+		n.fatal = fmt.Errorf("install snapshot %d: %w", meta.Index, err)
+		return
+	}
+	n.lastSnapIndex = max(n.lastSnapIndex, meta.Index)
+	n.log.Info("node: snapshot installed", "index", meta.Index, "duration", dur)
+	if next := n.queuedSnap; next != nil {
+		n.queuedSnap = nil
+		n.startRestore(*next)
+		return
+	}
+	n.restoring = false
+	ents := dropThrough(n.backlog, meta.Index)
+	n.backlog = nil
+	if err := n.applyCommitted(ents); err != nil {
+		n.fatal = err
+		return
+	}
+	n.releaseReads()
+}
+
+// dropThrough removes the entries a snapshot at index already covers.
+func dropThrough(ents []raft.Entry, index uint64) []raft.Entry {
+	for i, e := range ents {
+		if e.Index > index {
+			return ents[i:]
+		}
+	}
+	return nil
+}
+
 func (n *Node) maybeSnapshot() {
 	applied := n.fsm.Applied()
-	if n.snapshotting || applied < n.lastSnapIndex+n.cfg.SnapshotEntries {
+	if n.snapshotting || n.restoring || applied < n.lastSnapIndex+n.cfg.SnapshotEntries {
 		return
 	}
 	term, err := n.store.Term(applied)
@@ -867,7 +946,7 @@ type Status struct {
 	DataBytes     int64          `json:"data_bytes"`
 	WALBytes      int64          `json:"wal_bytes"`
 	Progress      []PeerProgress `json:"progress,omitempty"`
-	LogTail       []LogEntry     `json:"log_tail"`
+	LogWindow     []LogEntry     `json:"log_window"` // entries around Commit
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
 
@@ -878,6 +957,12 @@ func (n *Node) Status() Status {
 	}
 	return Status{ID: n.cfg.ID, Role: "unknown"}
 }
+
+// Log entries around the commit index exported in Status.
+const (
+	statusLogBehind = 16
+	statusLogAhead  = 32
+)
 
 func (n *Node) publishStatus(force bool) {
 	now := time.Now()
@@ -904,7 +989,11 @@ func (n *Node) publishStatus(force bool) {
 		s.Progress = append(s.Progress, PeerProgress{ID: id, Match: pr.Match, Next: pr.Next, State: pr.State.String(), RecentActive: pr.RecentActive})
 	}
 	sort.Slice(s.Progress, func(i, j int) bool { return s.Progress[i].ID < s.Progress[j].ID })
-	for _, e := range n.store.TailEntries(16) {
+	// Export the entries around this node's commit point: that is where the
+	// dashboard aligns every node's log, so lagging followers and the
+	// leader's uncommitted tail stay visible side by side.
+	lo := s.Commit - min(s.Commit, statusLogBehind)
+	for _, e := range n.store.RangeEntries(lo, s.Commit+statusLogAhead) {
 		le := LogEntry{Index: e.Index, Term: e.Term, Kind: "noop"}
 		if e.Type == raft.EntryNormal && len(e.Data) > 0 {
 			var cmd aegisv1.Command
@@ -922,7 +1011,7 @@ func (n *Node) publishStatus(force bool) {
 				le.Key = k
 			}
 		}
-		s.LogTail = append(s.LogTail, le)
+		s.LogWindow = append(s.LogWindow, le)
 	}
 	n.status.Store(s)
 }
