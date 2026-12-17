@@ -64,6 +64,8 @@ var (
 	ErrTooLarge = errors.New("bitcask: key or value too large")
 	// ErrEmptyKey reports an empty key.
 	ErrEmptyKey = errors.New("bitcask: empty key")
+	// ErrBusy is returned by TryView while a merge is running.
+	ErrBusy = errors.New("bitcask: merge in progress")
 )
 
 // Options configures a Store.

@@ -18,9 +18,25 @@ type View struct {
 	done bool
 }
 
-// View captures the current state.
+// View captures the current state, waiting for a running merge to finish.
 func (s *Store) View() (*View, error) {
 	s.fileGuard.RLock()
+	return s.viewHeld()
+}
+
+// TryView is View without waiting: while a merge holds the data files it
+// returns ErrBusy at once. Callers on a latency-critical path (the Raft loop)
+// use it so that a long merge cannot stall them.
+func (s *Store) TryView() (*View, error) {
+	if !s.fileGuard.TryRLock() {
+		return nil, ErrBusy
+	}
+	return s.viewHeld()
+}
+
+// viewHeld builds a view; the caller holds fileGuard for reading, which the
+// view keeps until Close (or which is released here on error).
+func (s *Store) viewHeld() (*View, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

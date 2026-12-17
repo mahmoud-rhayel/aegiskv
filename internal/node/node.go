@@ -40,6 +40,9 @@ var (
 	ErrNoLeader          = errors.New("no leader available")
 	ErrLeadershipChanged = errors.New("leadership changed before the operation completed; outcome unknown")
 	ErrTimeout           = errors.New("operation timed out")
+	// ErrForwardFailed means the request reached the leader but the reply was
+	// lost (connection reset, leader crash): the outcome is unknown.
+	ErrForwardFailed = errors.New("forwarded request failed after reaching the leader; outcome unknown")
 
 	errReadRetry = errors.New("read index request unanswered; retrying")
 )
@@ -86,10 +89,10 @@ func (c *Config) defaults() {
 		c.HeartbeatTicks = 1
 	}
 	if c.SnapshotEntries == 0 {
-		c.SnapshotEntries = 10000
+		c.SnapshotEntries = 50000
 	}
 	if c.SnapshotTrailing == 0 {
-		c.SnapshotTrailing = 2000
+		c.SnapshotTrailing = 5000
 	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.DiscardHandler)
@@ -502,6 +505,9 @@ func (n *Node) maybeSnapshot() {
 		return
 	}
 	job, err := n.fsm.BeginSnapshot(applied, term)
+	if errors.Is(err, fsm.ErrSnapshotBusy) {
+		return // a merge is running; retried after the next Ready
+	}
 	if err != nil {
 		n.log.Warn("node: cannot begin snapshot", "error", err)
 		return
@@ -577,6 +583,29 @@ func (n *Node) proposeLocal(ctx context.Context, data []byte) (fsm.Result, error
 	}
 }
 
+// forwardOutcome classifies a failed forward that may have reached the
+// leader. retry is true only when the leader provably refused before
+// proposing; every other failure leaves the outcome unknown and must not be
+// retried blindly, as that could apply the command twice.
+func forwardOutcome(ctx context.Context, ferr error) (retry bool, err error) {
+	if ctx.Err() != nil {
+		return false, ctxErr(ctx)
+	}
+	st, _ := status.FromError(ferr)
+	switch st.Code() {
+	case codes.FailedPrecondition:
+		return true, nil
+	case codes.InvalidArgument:
+		return false, fsm.ErrInvalidCommand
+	case codes.DeadlineExceeded:
+		return false, ErrTimeout
+	case codes.Aborted:
+		return false, ErrLeadershipChanged
+	default:
+		return false, fmt.Errorf("%w: %v", ErrForwardFailed, st.Code())
+	}
+}
+
 func ctxErr(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ErrTimeout
@@ -604,18 +633,8 @@ func (n *Node) Propose(ctx context.Context, cmd []byte) (fsm.Result, error) {
 				return fsm.Result{Index: idx, Term: term, Existed: ar.GetExisted()}, nil
 			}
 			if !errors.Is(ferr, transport.ErrNotSent) {
-				st, _ := status.FromError(ferr)
-				switch st.Code() {
-				case codes.FailedPrecondition:
-					// The leader refused before proposing: safe to retry.
-				case codes.InvalidArgument:
-					return fsm.Result{}, fsm.ErrInvalidCommand
-				case codes.Canceled:
-					return fsm.Result{}, ctx.Err()
-				default:
-					// The command may or may not have been committed; never
-					// retry blindly, as that could apply it twice.
-					return fsm.Result{}, ErrLeadershipChanged
+				if retry, err := forwardOutcome(ctx, ferr); !retry {
+					return fsm.Result{}, err
 				}
 			}
 		case errors.As(err, &nl), errors.Is(err, ErrNoLeader):
@@ -796,8 +815,13 @@ func (n *Node) Forward(ctx context.Context, cmd []byte) (uint64, uint64, []byte,
 		return 0, 0, nil, status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrLeadershipChanged), errors.Is(err, ErrStopped):
 		return 0, 0, nil, status.Error(codes.Aborted, err.Error())
-	case err != nil:
+	case errors.Is(err, ErrTimeout):
 		return 0, 0, nil, status.Error(codes.DeadlineExceeded, err.Error())
+	case errors.Is(err, context.Canceled):
+		return 0, 0, nil, status.Error(codes.Canceled, err.Error())
+	case err != nil:
+		// Unknown failure after the proposal may have entered the log.
+		return 0, 0, nil, status.Error(codes.Aborted, err.Error())
 	}
 	if res.Err != nil {
 		return 0, 0, nil, status.Error(codes.InvalidArgument, res.Err.Error())

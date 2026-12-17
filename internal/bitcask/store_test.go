@@ -651,3 +651,32 @@ func BenchmarkGet(b *testing.B) {
 		}
 	})
 }
+
+// TryView must not wait for a merge: the Raft loop calls it.
+func TestTryViewDoesNotWaitForMerge(t *testing.T) {
+	s, err := Open(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	s.fileGuard.Lock() // what a running merge holds
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.TryView()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrBusy) {
+			t.Fatalf("TryView during merge = %v, want ErrBusy", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("TryView blocked behind the merge")
+	}
+	s.fileGuard.Unlock()
+	v, err := s.TryView()
+	if err != nil {
+		t.Fatalf("TryView after merge: %v", err)
+	}
+	v.Close()
+}
