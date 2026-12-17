@@ -95,8 +95,11 @@ type WAL struct {
 	closed bool
 	buf    []byte
 	frame  []byte
-	aad    [17]byte
-	dirty  bool
+	// rotatePending forces a rotation before the next append, used when the
+	// encryption setting changed since the active segment was created.
+	rotatePending bool
+	aad           [17]byte
+	dirty         bool
 }
 
 // SegmentName returns the file name for a segment sequence number.
@@ -298,9 +301,9 @@ func (w *WAL) openForAppend(seq uint64, end int64) error {
 	}
 	w.seq, w.f, w.size = seq, f, end
 	w.bw = bufio.NewWriterSize(f, 256<<10)
-	if flags != w.flags {
-		return w.rotateLocked()
-	}
+	// Rotate lazily (on the next append) so OnRotate observes the caller's
+	// fully rebuilt state rather than a half-replayed one.
+	w.rotatePending = flags != w.flags
 	return nil
 }
 
@@ -337,7 +340,8 @@ func (w *WAL) Append(recs ...Record) error {
 	if w.closed {
 		return ErrClosed
 	}
-	if w.size >= w.opts.SegmentSize {
+	if w.size >= w.opts.SegmentSize || w.rotatePending {
+		w.rotatePending = false
 		if err := w.rotateLocked(); err != nil {
 			return err
 		}
@@ -492,3 +496,6 @@ func (w *WAL) Close() error {
 	w.closed = true
 	return err
 }
+
+// Dir returns the WAL directory.
+func (w *WAL) Dir() string { return w.opts.Dir }
