@@ -1,0 +1,44 @@
+// AegisKV cluster introspection API.
+syntax = "proto3";
+
+package aegis.v1;
+
+option go_package = "github.com/mahmoud-rhayel/aegiskv/gen/aegis/v1;aegisv1";
+
+// Cluster exposes node and replication state.
+service Cluster {
+  // Status returns this node's view of the cluster.
+  rpc Status(StatusRequest) returns (StatusResponse);
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  NodeStatus node = 1;
+}
+
+message NodeStatus {
+  uint64 id = 1;
+  // follower | pre-candidate | candidate | leader | down
+  string role = 2;
+  uint64 term = 3;
+  uint64 leader_id = 4;
+  uint64 commit_index = 5;
+  uint64 applied_index = 6;
+  uint64 first_index = 7;
+  uint64 last_index = 8;
+  uint64 snapshot_index = 9;
+  uint64 keys = 10;
+  repeated PeerProgress peers = 11;
+  string version = 12;
+}
+
+// PeerProgress is the leader's replication view of a follower.
+message PeerProgress {
+  uint64 id = 1;
+  uint64 match = 2;
+  uint64 next = 3;
+  // probe | replicate | snapshot
+  string state = 4;
+  bool recent_active = 5;
+}

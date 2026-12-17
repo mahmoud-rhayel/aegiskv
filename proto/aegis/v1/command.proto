@@ -1,0 +1,26 @@
+// AegisKV replicated state-machine commands. These are the payloads stored in
+// Raft log entries; they are never exposed on the public API.
+syntax = "proto3";
+
+package aegis.v1;
+
+option go_package = "github.com/mahmoud-rhayel/aegiskv/gen/aegis/v1;aegisv1";
+
+message Command {
+  enum Op {
+    OP_UNSPECIFIED = 0;
+    OP_PUT = 1;
+    OP_DELETE = 2;
+  }
+  Op op = 1;
+  bytes key = 2;
+  bytes value = 3;
+  // Absolute expiry in Unix milliseconds, computed by the node that accepted
+  // the request so that every replica applies the identical deadline.
+  int64 expires_at_unix_ms = 4;
+}
+
+message ApplyResult {
+  // For deletes: whether a live key was removed.
+  bool existed = 1;
+}
