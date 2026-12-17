@@ -375,8 +375,10 @@ happy path:
 - 120 seeded chaos schedules in the Raft simulator;
 - a Porcupine-checked linearizability run against a real 5-node mTLS cluster.
 
-CI runs all of it with `-race`, along with gosec and govulncheck, on every
-push. Contributions are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+CI runs all of it with `-race`, along with gosec, govulncheck and the
+Docker end-to-end check in [`scripts/e2e.sh`](scripts/e2e.sh), on every push
+to `main` and every pull request. Contributions are welcome; see
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 
