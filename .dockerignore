@@ -1,0 +1,21 @@
+# Keep the build context minimal and free of secrets.
+.git
+.github
+**/node_modules
+web/dist
+certs
+data
+bin
+dist
+my_arabic_guides
+docs
+*.pem
+*.key
+*.crt
+*.token
+tokens.json
+.env
+.env.*
+**/*.test
+**/*.out
+coverage.*

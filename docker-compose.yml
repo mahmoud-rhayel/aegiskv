@@ -1,0 +1,233 @@
+# AegisKV: 5-node Raft cluster with mutual TLS everywhere, plus the chaos
+# dashboard, Prometheus and Grafana.
+#
+#   docker compose up --build
+#
+#   Dashboard   http://localhost:3000
+#   Grafana     http://localhost:3001   (anonymous viewer; admin password: make creds)
+#   Prometheus  http://localhost:9090
+#   CLI         docker compose run --rm cli status
+#
+# All ports are bound to 127.0.0.1. Credentials are generated on first start
+# into the "secrets" volume by the certgen job; each service mounts only its
+# own subdirectory, read-only.
+
+name: aegiskv
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+
+x-aegis-image: &aegis-image
+  image: aegiskv:${AEGIS_VERSION:-1.0.0}
+  build:
+    context: .
+    args:
+      VERSION: ${AEGIS_VERSION:-1.0.0}
+
+x-node: &node
+  <<: [*aegis-image, *hardening]
+  user: "65532:65532"
+  restart: unless-stopped
+  depends_on:
+    certgen:
+      condition: service_completed_successfully
+  environment:
+    AEGIS_PEERS: "1=aegis-1:7001,2=aegis-2:7001,3=aegis-3:7001,4=aegis-4:7001,5=aegis-5:7001"
+    AEGIS_DATA_DIR: /data
+    AEGIS_TLS_CA: /secrets/ca.crt
+    AEGIS_TLS_CERT: /secrets/node.crt
+    AEGIS_TLS_KEY: /secrets/node.key
+    AEGIS_TOKENS_FILE: /secrets/tokens.json
+    AEGIS_ENCRYPTION_KEY_FILE: /secrets/keys.json
+    # Enables the fault-injection API (admin token required) for the demo.
+    AEGIS_CHAOS: "true"
+    AEGIS_LOG_FORMAT: json
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/aegiskv", "healthcheck"]
+    interval: 5s
+    timeout: 4s
+    retries: 6
+    start_period: 10s
+  stop_grace_period: 15s
+  networks: [aegis]
+
+services:
+  certgen:
+    <<: [*aegis-image, *hardening]
+    # Runs once as root only to set file ownership on the secrets volume; it
+    # has no network and keeps just the two capabilities that requires.
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    network_mode: none
+    restart: "no"
+    entrypoint: ["/usr/local/bin/aegisctl"]
+    command:
+      - certs
+      - init
+      - --out=/secrets
+      - --if-missing
+      - --nodes=5
+      - --owner=65532:65532
+      - --service-owner=prometheus=65534:65534
+      - --service-owner=grafana=472:0
+    volumes:
+      - secrets:/secrets
+
+  aegis-1:
+    <<: *node
+    hostname: aegis-1
+    command: ["serve", "--node-id=1"]
+    ports: ["127.0.0.1:7001:7000", "127.0.0.1:8441:8443"]
+    volumes:
+      - data-1:/data
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: node1 } }
+
+  aegis-2:
+    <<: *node
+    hostname: aegis-2
+    command: ["serve", "--node-id=2"]
+    ports: ["127.0.0.1:7002:7000", "127.0.0.1:8442:8443"]
+    volumes:
+      - data-2:/data
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: node2 } }
+
+  aegis-3:
+    <<: *node
+    hostname: aegis-3
+    command: ["serve", "--node-id=3"]
+    ports: ["127.0.0.1:7003:7000", "127.0.0.1:8443:8443"]
+    volumes:
+      - data-3:/data
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: node3 } }
+
+  aegis-4:
+    <<: *node
+    hostname: aegis-4
+    command: ["serve", "--node-id=4"]
+    ports: ["127.0.0.1:7004:7000", "127.0.0.1:8444:8443"]
+    volumes:
+      - data-4:/data
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: node4 } }
+
+  aegis-5:
+    <<: *node
+    hostname: aegis-5
+    command: ["serve", "--node-id=5"]
+    ports: ["127.0.0.1:7005:7000", "127.0.0.1:8445:8443"]
+    volumes:
+      - data-5:/data
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: node5 } }
+
+  dashboard:
+    <<: *hardening
+    image: aegiskv-dashboard:${AEGIS_VERSION:-1.0.0}
+    build:
+      context: ./web
+    user: "65532:65532"
+    restart: unless-stopped
+    depends_on:
+      certgen:
+        condition: service_completed_successfully
+    ports: ["127.0.0.1:3000:8080"]
+    tmpfs: ["/tmp:size=16m,mode=0700,uid=65532,gid=65532"]
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: dashboard } }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks: [aegis]
+
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.8.0@sha256:d936808bdea528155c0154a922cd42fd75716b8bb7ba302641350f9f3eaeba09
+    user: "65534:65534"
+    restart: unless-stopped
+    depends_on:
+      certgen:
+        condition: service_completed_successfully
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: prometheus } }
+    networks: [aegis]
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:12.3.0@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8
+    user: "472:0"
+    restart: unless-stopped
+    depends_on:
+      certgen:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /secrets/admin_password
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Offline by design: no plugin downloads at start-up.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/aegiskv.json
+    ports: ["127.0.0.1:3001:3000"]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: grafana } }
+    networks: [aegis]
+
+  # On-demand operator CLI inside the cluster network, using the admin
+  # credentials:  docker compose run --rm cli status | bench | put k v ...
+  cli:
+    <<: [*aegis-image, *hardening]
+    profiles: [tools]
+    user: "65532:65532"
+    depends_on:
+      certgen:
+        condition: service_completed_successfully
+    entrypoint: ["/usr/local/bin/aegisctl"]
+    command: ["status"]
+    environment:
+      AEGIS_ENDPOINTS: "aegis-1:7000,aegis-2:7000,aegis-3:7000,aegis-4:7000,aegis-5:7000"
+      AEGIS_HTTP_ENDPOINTS: "https://aegis-1:8443,https://aegis-2:8443,https://aegis-3:8443,https://aegis-4:8443,https://aegis-5:8443"
+      AEGIS_CA: /secrets/ca.crt
+      AEGIS_CERT: /secrets/client.crt
+      AEGIS_KEY: /secrets/client.key
+      AEGIS_TOKEN_FILE: /secrets/admin.token
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: admin } }
+    networks: [aegis]
+
+networks:
+  aegis:
+    driver: bridge
+
+volumes:
+  secrets:
+  data-1:
+  data-2:
+  data-3:
+  data-4:
+  data-5:
+  prometheus-data:
+  grafana-data:
