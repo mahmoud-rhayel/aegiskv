@@ -124,7 +124,9 @@ export class LiveSource implements ClusterSource {
   private async request(id: number, method: string, path: string, body?: unknown): Promise<unknown> {
     const res = await fetch(`${this.base}/${id}${path}`, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      // The gateway requires X-Aegis-Console (a header no other origin can
+      // send without a CORS preflight); the nodes require JSON on chaos calls.
+      headers: { "X-Aegis-Console": "1", ...(method === "GET" ? {} : { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(2500),
     });

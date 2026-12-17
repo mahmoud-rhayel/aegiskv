@@ -131,6 +131,10 @@ services:
     depends_on:
       certgen:
         condition: service_completed_successfully
+    # The gateway answers only to these Host names (DNS-rebinding guard);
+    # add yours if you publish the console beyond 127.0.0.1.
+    environment:
+      AEGIS_DASHBOARD_HOSTS: "localhost 127.0.0.1 [::1]"
     ports: ["127.0.0.1:3000:8080"]
     tmpfs: ["/tmp:size=16m,mode=0700,uid=65532,gid=65532"]
     volumes:
