@@ -1,0 +1,85 @@
+// AegisKV internal peer-to-peer protocol.
+//
+// This service is exposed only on the peer listener. The server requires a
+// client certificate carrying a node identity (SPIFFE-style URI SAN
+// spiffe://aegiskv.local/node/<id>) and rejects any message whose `from`
+// field does not match the authenticated node id.
+syntax = "proto3";
+
+package aegis.v1;
+
+option go_package = "github.com/mahmoud-rhayel/aegiskv/gen/aegis/v1;aegisv1";
+
+service RaftTransport {
+  // Stream carries batched Raft messages from one peer to another over a
+  // long-lived HTTP/2 stream.
+  rpc Stream(stream RaftBatch) returns (StreamAck);
+  // InstallSnapshot transfers a state-machine snapshot in chunks. The first
+  // chunk carries the Raft MsgSnap message.
+  rpc InstallSnapshot(stream SnapshotChunk) returns (SnapshotAck);
+  // Forward submits a client command to the leader on behalf of a follower.
+  rpc Forward(ForwardRequest) returns (ForwardResponse);
+}
+
+enum EntryType {
+  ENTRY_TYPE_NORMAL = 0;
+  ENTRY_TYPE_NOOP = 1;
+}
+
+message Entry {
+  uint64 term = 1;
+  uint64 index = 2;
+  EntryType type = 3;
+  bytes data = 4;
+}
+
+message SnapshotMeta {
+  uint64 index = 1;
+  uint64 term = 2;
+  repeated uint64 voters = 3;
+}
+
+message RaftMessage {
+  uint32 type = 1;
+  uint64 to = 2;
+  uint64 from = 3;
+  uint64 term = 4;
+  uint64 log_term = 5;
+  uint64 index = 6;
+  repeated Entry entries = 7;
+  uint64 commit = 8;
+  SnapshotMeta snapshot = 9;
+  bool reject = 10;
+  uint64 reject_hint = 11;
+  bytes context = 12;
+}
+
+message RaftBatch {
+  repeated RaftMessage messages = 1;
+}
+
+message StreamAck {}
+
+message SnapshotChunk {
+  // Set on the first chunk only.
+  RaftMessage message = 1;
+  bytes data = 2;
+  // Set on the final chunk: SHA-256 of the complete snapshot file.
+  bytes sha256 = 3;
+}
+
+message SnapshotAck {
+  bool accepted = 1;
+}
+
+message ForwardRequest {
+  // Encoded state-machine command (see command.proto).
+  bytes command = 1;
+}
+
+message ForwardResponse {
+  uint64 index = 1;
+  uint64 term = 2;
+  // Encoded ApplyResult.
+  bytes result = 3;
+}

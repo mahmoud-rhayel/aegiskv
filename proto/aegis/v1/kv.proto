@@ -1,0 +1,102 @@
+// AegisKV public client API.
+//
+// Every RPC is served over mutual TLS and requires a bearer token in the
+// `authorization` metadata header. Writes are replicated through Raft and are
+// acknowledged only once committed by a quorum and applied to the state
+// machine. Reads are linearizable by default (Raft ReadIndex protocol).
+syntax = "proto3";
+
+package aegis.v1;
+
+option go_package = "github.com/mahmoud-rhayel/aegiskv/gen/aegis/v1;aegisv1";
+
+// KV is the key-value data plane.
+service KV {
+  // Put stores value under key, optionally with a time-to-live.
+  rpc Put(PutRequest) returns (PutResponse);
+  // Get fetches the value stored under key.
+  rpc Get(GetRequest) returns (GetResponse);
+  // Delete removes key. Deleting a missing key is not an error.
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  // Scan lists keys in lexicographic order, optionally filtered by prefix.
+  rpc Scan(ScanRequest) returns (ScanResponse);
+}
+
+// Consistency selects the read path.
+enum Consistency {
+  // Defaults to CONSISTENCY_LINEARIZABLE.
+  CONSISTENCY_UNSPECIFIED = 0;
+  // Linearizable reads confirm leadership with a quorum (ReadIndex) and wait
+  // for the local state machine to catch up before serving.
+  CONSISTENCY_LINEARIZABLE = 1;
+  // Stale reads are served from the local replica without coordination. They
+  // may lag behind the leader but never observe uncommitted data.
+  CONSISTENCY_STALE = 2;
+}
+
+// ResponseHeader carries the Raft position a response was produced at.
+message ResponseHeader {
+  uint64 node_id = 1;
+  uint64 term = 2;
+  // Raft log index at which the operation was applied (writes) or the
+  // read index that was awaited (linearizable reads).
+  uint64 index = 3;
+  uint64 leader_id = 4;
+}
+
+message PutRequest {
+  bytes key = 1;
+  bytes value = 2;
+  // Optional time-to-live in milliseconds. 0 means the key never expires.
+  int64 ttl_ms = 3;
+}
+
+message PutResponse {
+  ResponseHeader header = 1;
+}
+
+message GetRequest {
+  bytes key = 1;
+  Consistency consistency = 2;
+}
+
+message GetResponse {
+  ResponseHeader header = 1;
+  bool found = 2;
+  bytes value = 3;
+  // Absolute expiry as Unix milliseconds; 0 if the key never expires.
+  int64 expires_at_unix_ms = 4;
+}
+
+message DeleteRequest {
+  bytes key = 1;
+}
+
+message DeleteResponse {
+  ResponseHeader header = 1;
+  // True when the key existed (and was not expired) before deletion.
+  bool deleted = 2;
+}
+
+message ScanRequest {
+  bytes prefix = 1;
+  // Resume after this key (exclusive). Used for pagination.
+  bytes start_after = 2;
+  // Maximum number of items; capped server side.
+  uint32 limit = 3;
+  Consistency consistency = 4;
+  bool keys_only = 5;
+}
+
+message KeyValue {
+  bytes key = 1;
+  bytes value = 2;
+  int64 expires_at_unix_ms = 3;
+}
+
+message ScanResponse {
+  ResponseHeader header = 1;
+  repeated KeyValue items = 2;
+  // True when more keys match beyond this page.
+  bool more = 3;
+}

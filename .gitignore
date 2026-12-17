@@ -1,0 +1,46 @@
+# --- Private, local-only material (never published) ---
+my_arabic_guides/
+
+# --- Secrets & generated credentials (never commit) ---
+/certs/
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
+*.token
+tokens.json
+.env
+.env.*
+!.env.example
+
+# --- Build outputs ---
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+/tmp/
+
+# --- Runtime data ---
+/data/
+*.wal
+*.data
+*.hint
+*.snap
+
+# --- Frontend ---
+web/node_modules/
+web/dist/
+web/.vite/
+web/test-results/
+web/playwright-report/
+
+# --- Tooling / OS ---
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
