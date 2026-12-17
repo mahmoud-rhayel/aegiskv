@@ -68,7 +68,10 @@ func (w *Window) slotFor(sec int64) *slot {
 	return s
 }
 
-// Observe records one completed operation.
+// Observe records one finished operation. Throughput and latency quantiles
+// cover successful operations only; failures are counted separately, so a
+// burst of fast rejections during an election is reported as errors rather
+// than as throughput with an artificially low latency.
 func (w *Window) Observe(op int, d time.Duration, err bool) {
 	if op < 0 || op >= numOps {
 		return
@@ -76,23 +79,25 @@ func (w *Window) Observe(op int, d time.Duration, err bool) {
 	sec := w.now().Unix()
 	w.mu.Lock()
 	s := w.slotFor(sec)
-	s.ops[op]++
 	if err {
 		s.errors++
+	} else {
+		s.ops[op]++
+		s.hist[bucketFor(d)]++
 	}
-	s.hist[bucketFor(d)]++
 	w.mu.Unlock()
 }
 
 // Snapshot summarises the window.
 type Snapshot struct {
-	WindowSeconds int                `json:"window_seconds"`
-	OpsPerSec     float64            `json:"ops_per_sec"`
-	ByOp          map[string]float64 `json:"by_op"`
-	ErrorsPerSec  float64            `json:"errors_per_sec"`
-	P50Ms         float64            `json:"p50_ms"`
-	P95Ms         float64            `json:"p95_ms"`
-	P99Ms         float64            `json:"p99_ms"`
+	WindowSeconds int `json:"window_seconds"`
+	// OpsPerSec and ByOp count successful operations only.
+	OpsPerSec    float64            `json:"ops_per_sec"`
+	ByOp         map[string]float64 `json:"by_op"`
+	ErrorsPerSec float64            `json:"errors_per_sec"`
+	P50Ms        float64            `json:"p50_ms"`
+	P95Ms        float64            `json:"p95_ms"`
+	P99Ms        float64            `json:"p99_ms"`
 }
 
 // Snapshot returns rates and quantiles over the last n complete seconds
