@@ -34,6 +34,14 @@ func bindEnv(fs *pflag.FlagSet) {
 }
 
 func main() {
+	if err := newRoot().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "aegisctl:", err)
+		os.Exit(1)
+	}
+}
+
+// newRoot builds the command tree.
+func newRoot() *cobra.Command {
 	g := &globals{}
 	root := &cobra.Command{
 		Use:   "aegisctl",
@@ -67,8 +75,5 @@ other local users.`,
 		putCmd(g), getCmd(g), delCmd(g), scanCmd(g), statusCmd(g),
 		benchCmd(g), chaosCmd(g), certsCmd(), tokenCmd(), keysCmd(),
 	)
-	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "aegisctl:", err)
-		os.Exit(1)
-	}
+	return root
 }
