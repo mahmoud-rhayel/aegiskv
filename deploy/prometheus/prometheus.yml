@@ -1,0 +1,22 @@
+# Prometheus scrapes every node's /metrics over TLS 1.3 with its own client
+# certificate (spiffe://aegiskv.local/client/prometheus). The nodes reject any
+# connection without a certificate signed by the cluster CA.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: aegiskv
+    scheme: https
+    tls_config:
+      ca_file: /secrets/ca.crt
+      cert_file: /secrets/client.crt
+      key_file: /secrets/client.key
+      min_version: TLS13
+    static_configs:
+      - targets: [aegis-1:8443, aegis-2:8443, aegis-3:8443, aegis-4:8443, aegis-5:8443]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "aegis-([0-9]+):.*"
+        target_label: node
+        replacement: "$1"
