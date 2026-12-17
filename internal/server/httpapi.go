@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"runtime/debug"
@@ -138,8 +139,28 @@ func (s *Server) chaosGuard(h http.HandlerFunc) http.HandlerFunc {
 			writeError(w, codes.PermissionDenied, "chaos endpoints are disabled on this node (start with --chaos)")
 			return
 		}
-		h(w, r)
+		jsonOnly(h)(w, r)
 	})
+}
+
+// jsonOnly rejects requests that do not declare a JSON body, even when the
+// body is empty. Browsers can send text/plain, form and multipart bodies
+// cross-origin without a CORS preflight, so requiring application/json
+// means a page on another origin can never drive an admin endpoint through
+// a proxy that injects credentials (such as the dashboard gateway): its
+// preflight fails first. Clients that hold a bearer token themselves are
+// unaffected; browsers never attach one on their own.
+func jsonOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mt != "application/json" {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]apiError{"error": {
+				Code: "UNSUPPORTED_MEDIA_TYPE", Message: "this endpoint requires Content-Type: application/json",
+			}})
+			return
+		}
+		h(w, r)
+	}
 }
 
 func (s *Server) httpHandler() http.Handler {
@@ -154,7 +175,7 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("DELETE /v1/kv/{key...}", s.guard(auth.PermKVWrite, s.handleDelete))
 	mux.HandleFunc("GET /v1/kv", s.guard(auth.PermKVRead, s.handleScan))
 	mux.HandleFunc("GET /v1/cluster/status", s.guard(auth.PermClusterRead, s.handleStatus))
-	mux.HandleFunc("POST /v1/cluster/transfer-leader", s.guard(auth.PermClusterAdmin, s.handleTransfer))
+	mux.HandleFunc("POST /v1/cluster/transfer-leader", s.guard(auth.PermClusterAdmin, jsonOnly(s.handleTransfer)))
 	mux.HandleFunc("POST /v1/chaos/crash", s.chaosGuard(s.handleCrash))
 	mux.HandleFunc("POST /v1/chaos/recover", s.chaosGuard(s.handleRecover))
 	mux.HandleFunc("PUT /v1/chaos/faults", s.chaosGuard(s.handleSetFaults))

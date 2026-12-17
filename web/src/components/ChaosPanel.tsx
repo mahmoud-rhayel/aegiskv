@@ -32,7 +32,7 @@ export function ChaosPanel({ actions, latencyInjected, partitioned, blasting, ha
     {
       key: "kill",
       label: "Kill Leader",
-      hint: live ? "Crash the leader process for 8 s" : "Crash the leader; it restarts from disk",
+      hint: live ? "Crash the leader; it restarts from disk after 8 s" : "Crash the leader; it restarts from disk",
       shortcut: "K",
       icon: <SkullIcon size={20} />,
       tone: "from-[#3a1420] to-[#21101a] hover:border-[#dc3c3d]",

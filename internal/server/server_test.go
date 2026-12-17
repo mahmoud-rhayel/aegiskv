@@ -178,12 +178,21 @@ func (e *testEnv) httpClient(t *testing.T, withCert bool) *http.Client {
 
 func (e *testEnv) do(t *testing.T, hc *http.Client, method string, id uint64, path, token string, body []byte) (int, map[string]any) {
 	t.Helper()
+	return e.doCT(t, hc, method, id, path, token, "application/json", body)
+}
+
+// doCT is do with an explicit Content-Type ("" sends none).
+func (e *testEnv) doCT(t *testing.T, hc *http.Client, method string, id uint64, path, token, contentType string, body []byte) (int, map[string]any) {
+	t.Helper()
 	req, err := http.NewRequest(method, "https://"+e.http[id]+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -366,6 +375,23 @@ func TestServerEndToEnd(t *testing.T) {
 		}
 		if code, _ := env.do(t, hc, "GET", 1, "/nope", admin, nil); code != http.StatusNotFound {
 			t.Fatalf("unknown path: %d", code)
+		}
+		// Admin endpoints accept only JSON, so a cross-site "simple" request
+		// (form, text/plain, multipart: no CORS preflight) relayed by a
+		// credential-injecting proxy can never trigger them.
+		for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"} {
+			if code, _ := env.doCT(t, hc, "POST", 1, "/v1/chaos/crash", admin, ct, nil); code != http.StatusUnsupportedMediaType {
+				t.Fatalf("chaos crash with Content-Type %q: %d", ct, code)
+			}
+			if code, _ := env.doCT(t, hc, "POST", 1, "/v1/cluster/transfer-leader", admin, ct, []byte(`{}`)); code != http.StatusUnsupportedMediaType {
+				t.Fatalf("transfer-leader with Content-Type %q: %d", ct, code)
+			}
+		}
+		if code, _ := env.doCT(t, hc, "PUT", 1, "/v1/chaos/faults", admin, "application/json; charset=utf-8", []byte(`{}`)); code != 200 {
+			t.Fatalf("JSON with parameters must be accepted: %d", code)
+		}
+		if code, body := env.do(t, hc, "GET", 1, "/readyz", "", nil); code != 200 || body["ready"] != true {
+			t.Fatalf("node must still be up after refused chaos requests: %d %v", code, body)
 		}
 		if code, body := env.do(t, hc, "DELETE", 1, "/v1/kv/http/a", rw, nil); code != 200 || body["deleted"] != true {
 			t.Fatalf("delete: %d %v", code, body)
