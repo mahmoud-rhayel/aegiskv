@@ -94,3 +94,41 @@ func TestPercentileNearestRank(t *testing.T) {
 		t.Error("empty percentile")
 	}
 }
+
+// slowTarget fails any operation whose deadline is shorter than a full
+// OpTimeout, the way a server fails a request whose deadline lapses first.
+type slowTarget struct{ full time.Duration }
+
+func (s slowTarget) op(ctx context.Context) error {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < s.full/2 {
+		return context.DeadlineExceeded
+	}
+	select {
+	case <-time.After(15 * time.Millisecond):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (s slowTarget) Put(ctx context.Context, _, _ []byte) error { return s.op(ctx) }
+func (s slowTarget) Get(ctx context.Context, _ []byte) error    { return s.op(ctx) }
+
+// The end of the measured window must not cut in-flight operations short:
+// doing so reported healthy requests as errors.
+func TestWindowEdgeDoesNotCreateErrors(t *testing.T) {
+	cfg := Config{Duration: 300 * time.Millisecond, Warmup: 50 * time.Millisecond, Concurrency: 16,
+		ValueSize: 8, Keys: 10, ReadRatio: 0.5, OpTimeout: time.Second}
+	rep, err := Run(context.Background(), slowTarget{full: cfg.OpTimeout}, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Total.Errors != 0 {
+		t.Fatalf("%d spurious errors (%v): %s", rep.Total.Errors, rep.ErrorsByCode, rep.FirstError)
+	}
+	if rep.Total.Count == 0 {
+		t.Fatal("no operations measured")
+	}
+	if rep.Duration < 0.299 || rep.Duration > 0.301 {
+		t.Fatalf("duration = %v, want the window length", rep.Duration)
+	}
+}

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"google.golang.org/grpc/status"
 )
 
 // Target abstracts the store under test.
@@ -66,12 +68,15 @@ type Report struct {
 	Writes      Stats     `json:"writes"`
 	Reads       Stats     `json:"reads"`
 	FirstError  string    `json:"first_error,omitempty"`
+	// ErrorsByCode counts failed operations by gRPC status code.
+	ErrorsByCode map[string]int `json:"errors_by_code,omitempty"`
 }
 
 type workerResult struct {
 	reads, writes           []time.Duration
 	readErrors, writeErrors int
 	firstErr                error
+	codes                   map[string]int
 }
 
 func (c *Config) validate() error {
@@ -117,17 +122,21 @@ func Run(ctx context.Context, t Target, cfg Config, progress func(done int, elap
 		limiter = tk.C
 	}
 
+	// The measured window is [measureStart, runEnd). An operation counts if
+	// it completes inside the window. Operations are never cancelled at the
+	// window edge: cancelling them would turn healthy in-flight requests into
+	// errors. Workers stop issuing at runEnd and stragglers are discarded.
 	var (
-		wg       sync.WaitGroup
-		done     atomic.Int64
-		results  = make([]workerResult, cfg.Concurrency)
-		measured = make(chan struct{})
+		wg      sync.WaitGroup
+		done    atomic.Int64
+		results = make([]workerResult, cfg.Concurrency)
 	)
-	runCtx, cancel := context.WithTimeout(ctx, cfg.Warmup+cfg.Duration)
-	defer cancel()
-	time.AfterFunc(cfg.Warmup, func() { close(measured) })
 	start := time.Now()
 	measureStart := start.Add(cfg.Warmup)
+	runEnd := measureStart.Add(cfg.Duration)
+	stopc := make(chan struct{})
+	stopTimer := time.AfterFunc(time.Until(runEnd), func() { close(stopc) })
+	defer stopTimer.Stop()
 
 	for w := 0; w < cfg.Concurrency; w++ {
 		wg.Add(1)
@@ -139,17 +148,19 @@ func Run(ctx context.Context, t Target, cfg Config, progress func(done int, elap
 			res := &results[w]
 			res.reads = make([]time.Duration, 0, 4096)
 			res.writes = make([]time.Duration, 0, 4096)
-			for runCtx.Err() == nil {
+			for ctx.Err() == nil && time.Now().Before(runEnd) {
 				if limiter != nil {
 					select {
 					case <-limiter:
-					case <-runCtx.Done():
+					case <-stopc:
+						return
+					case <-ctx.Done():
 						return
 					}
 				}
 				k := key(rng.IntN(cfg.Keys))
 				isRead := rng.Float64() < cfg.ReadRatio
-				opCtx, opCancel := context.WithTimeout(runCtx, cfg.OpTimeout)
+				opCtx, opCancel := context.WithTimeout(ctx, cfg.OpTimeout)
 				t0 := time.Now()
 				var err error
 				if isRead {
@@ -157,16 +168,17 @@ func Run(ctx context.Context, t Target, cfg Config, progress func(done int, elap
 				} else {
 					err = t.Put(opCtx, k, value)
 				}
-				lat := time.Since(t0)
+				t1 := time.Now()
 				opCancel()
-				if runCtx.Err() != nil {
-					return // the run ended mid-operation; do not record it
-				}
-				select {
-				case <-measured:
-				default:
+				switch {
+				case ctx.Err() != nil:
+					return // interrupted by the caller
+				case !t1.Before(runEnd):
+					return // completed after the window closed: not counted
+				case t1.Before(measureStart):
 					continue // warm-up
 				}
+				lat := t1.Sub(t0)
 				switch {
 				case err != nil && isRead:
 					res.readErrors++
@@ -177,8 +189,14 @@ func Run(ctx context.Context, t Target, cfg Config, progress func(done int, elap
 				default:
 					res.writes = append(res.writes, lat)
 				}
-				if err != nil && res.firstErr == nil {
-					res.firstErr = err
+				if err != nil {
+					if res.firstErr == nil {
+						res.firstErr = err
+					}
+					if res.codes == nil {
+						res.codes = map[string]int{}
+					}
+					res.codes[status.Code(err).String()]++
 				}
 				done.Add(1)
 			}
@@ -190,16 +208,20 @@ func Run(ctx context.Context, t Target, cfg Config, progress func(done int, elap
 			defer tk.Stop()
 			for {
 				select {
-				case <-runCtx.Done():
+				case <-stopc:
+					return
+				case <-ctx.Done():
 					return
 				case <-tk.C:
-					progress(int(done.Load()), time.Since(measureStart))
+					if el := time.Since(measureStart); el > 0 {
+						progress(int(done.Load()), el)
+					}
 				}
 			}
 		}()
 	}
 	wg.Wait()
-	elapsed := time.Since(measureStart)
+	elapsed := runEnd.Sub(measureStart)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -217,6 +239,12 @@ func Run(ctx context.Context, t Target, cfg Config, progress func(done int, elap
 		wErr += r.writeErrors
 		if r.firstErr != nil && rep.FirstError == "" {
 			rep.FirstError = r.firstErr.Error()
+		}
+		for c, n := range r.codes {
+			if rep.ErrorsByCode == nil {
+				rep.ErrorsByCode = map[string]int{}
+			}
+			rep.ErrorsByCode[c] += n
 		}
 	}
 	rep.Reads = summarize(reads, rErr, elapsed)

@@ -93,6 +93,9 @@ are linearizable (ReadIndex) unless --stale is given.`,
 			if err := tw.Flush(); err != nil {
 				return err
 			}
+			for code, n := range rep.ErrorsByCode {
+				fmt.Fprintf(os.Stderr, "errors %s: %d\n", code, n)
+			}
 			if rep.FirstError != "" {
 				fmt.Fprintf(os.Stderr, "first error: %s\n", rep.FirstError)
 			}
