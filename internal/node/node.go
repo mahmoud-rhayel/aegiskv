@@ -155,7 +155,7 @@ type Node struct {
 // Start opens persistent state, reconciles it and starts the replica.
 func Start(cfg Config) (*Node, error) {
 	cfg.defaults()
-	log := cfg.Logger.With("node", cfg.ID)
+	log := cfg.Logger // callers attach node identity attributes
 	var walSealer *seal.Sealer
 	if cfg.Keyring != nil {
 		var err error
