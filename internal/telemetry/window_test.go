@@ -21,7 +21,8 @@ func TestWindowRatesAndQuantiles(t *testing.T) {
 		clock = clock.Add(time.Second)
 	}
 	snap := w.Snapshot(5)
-	if snap.OpsPerSec != 200 || snap.ByOp["put"] != 100 || snap.ByOp["get"] != 100 {
+	// Two failed gets per second are errors, not throughput.
+	if snap.OpsPerSec != 198 || snap.ByOp["put"] != 100 || snap.ByOp["get"] != 98 {
 		t.Fatalf("rates: %+v", snap)
 	}
 	if snap.ErrorsPerSec != 2 {
@@ -39,6 +40,27 @@ func TestWindowRatesAndQuantiles(t *testing.T) {
 		t.Fatalf("stale data reported: %+v", s)
 	}
 	w.Observe(99, time.Second, false) // ignored
+}
+
+func TestFailuresDoNotSkewLatency(t *testing.T) {
+	w := NewWindow()
+	clock := time.Unix(20_000, 0)
+	w.now = func() time.Time { return clock }
+	for i := 0; i < 50; i++ {
+		w.Observe(OpPut, 10*time.Millisecond, false)
+	}
+	// An outage: many instant rejections.
+	for i := 0; i < 5000; i++ {
+		w.Observe(OpPut, time.Microsecond, true)
+	}
+	clock = clock.Add(time.Second)
+	snap := w.Snapshot(1)
+	if snap.OpsPerSec != 50 || snap.ErrorsPerSec != 5000 {
+		t.Fatalf("rates: %+v", snap)
+	}
+	if snap.P50Ms < 9 || snap.P50Ms > 11.5 {
+		t.Fatalf("p50 = %v, want ~10ms from successful requests only", snap.P50Ms)
+	}
 }
 
 func TestBucketMonotonic(t *testing.T) {
