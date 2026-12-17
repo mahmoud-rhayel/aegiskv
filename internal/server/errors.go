@@ -91,6 +91,8 @@ func classify(err error) (codes.Code, string) {
 		return codes.Unavailable, "no leader available; retry shortly"
 	case errors.Is(err, node.ErrLeadershipChanged):
 		return codes.Aborted, "leadership changed; outcome unknown"
+	case errors.Is(err, node.ErrForwardFailed):
+		return codes.Aborted, "lost contact with the leader mid-request; outcome unknown"
 	case errors.Is(err, node.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		return codes.DeadlineExceeded, "deadline exceeded; outcome unknown"
 	case errors.Is(err, context.Canceled):

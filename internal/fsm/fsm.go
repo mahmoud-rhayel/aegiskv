@@ -300,17 +300,21 @@ type SnapshotJob struct {
 // Run writes the snapshot and returns the file path.
 func (j *SnapshotJob) Run() (string, error) { return j.run() }
 
+// ErrSnapshotBusy means a storage merge is running; try again later.
+var ErrSnapshotBusy = errors.New("fsm: storage merge in progress; snapshot deferred")
+
 // BeginSnapshot captures a point-in-time view at the current applied index
-// (which the caller asserts is index, with term). Capturing is O(1); the
-// returned job performs the I/O and may run on another goroutine.
+// (which the caller asserts is index, with term). Capturing is O(1) and never
+// waits for a merge (ErrSnapshotBusy instead); the returned job performs the
+// I/O and may run on another goroutine.
 func (f *FSM) BeginSnapshot(index, term uint64) (*SnapshotJob, error) {
 	f.mu.RLock()
 	store := f.store
 	f.mu.RUnlock()
-	if err := store.Sync(); err != nil {
-		return nil, err
+	view, err := store.TryView()
+	if errors.Is(err, bitcask.ErrBusy) {
+		return nil, ErrSnapshotBusy
 	}
-	view, err := store.View()
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +325,12 @@ func (f *FSM) BeginSnapshot(index, term uint64) (*SnapshotJob, error) {
 	now := f.opts.Now().UnixMilli()
 	return &SnapshotJob{Index: index, Term: term, run: func() (string, error) {
 		defer view.Close()
+		// Make the engine durable through index before the caller compacts
+		// the log behind the snapshot. The open view keeps the store from
+		// being closed or swapped meanwhile.
+		if err := store.Sync(); err != nil {
+			return "", err
+		}
 		w, err := newSnapshotWriter(f.snapDir, index, term, f.snapSealer)
 		if err != nil {
 			return "", err
