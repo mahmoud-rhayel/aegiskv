@@ -210,10 +210,10 @@ blueprint. Before running AegisKV with real data:
   - recovered panics, oversized bodies and unknown JSON fields (`internal/server`);
   - cross-site content types on admin endpoints (`internal/server`).
 - **Static analysis.** CI runs `gosec` on every push to `main` and every
-  pull request, with zero findings. Every one of the 46 `#nosec`
-  annotations carries a written justification, for example integer
-  conversions bounded by an earlier check, or file paths that come from the
-  operator's own configuration.
+  pull request, with zero findings. Every `#nosec` annotation (46 in all,
+  41 of them outside tests) carries a written justification, for example
+  integer conversions bounded by an earlier check, or file paths that come
+  from the operator's own configuration.
 - **Dependencies.** CI runs `govulncheck` on the same events, and the scheduled
   [security workflow](.github/workflows/security.yml) re-runs it weekly so
   newly published vulnerabilities surface without a code change.
