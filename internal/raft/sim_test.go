@@ -290,28 +290,6 @@ func (s *sim) runUntil(maxTicks int, cond func() bool) bool {
 	return cond()
 }
 
-// converged reports whether all live nodes applied the same log of length >= n.
-func (s *sim) converged(n int) bool {
-	var ref [][]byte
-	for _, id := range s.ids {
-		nd := s.nodes[id]
-		if nd.down {
-			continue
-		}
-		if len(nd.applied) < n {
-			return false
-		}
-		if ref == nil {
-			ref = nd.applied
-			continue
-		}
-		if len(nd.applied) != len(ref) {
-			return false
-		}
-	}
-	return true
-}
-
 func countPayload(nd *simNode) int {
 	n := 0
 	for _, d := range nd.applied {

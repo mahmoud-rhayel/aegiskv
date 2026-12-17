@@ -182,3 +182,8 @@ func (rn *RawNode) Status() Status {
 	}
 	return st
 }
+
+// Basic returns the leader, role and term without allocating.
+func (rn *RawNode) Basic() (lead uint64, state StateType, term uint64) {
+	return rn.raft.lead, rn.raft.state, rn.raft.Term
+}

@@ -1,11 +1,6 @@
 package raft
 
-import (
-	"fmt"
-	"math"
-)
-
-const noLimit = math.MaxUint64
+import "fmt"
 
 // unstable holds entries (and possibly a snapshot) that have not yet been
 // persisted to Storage.

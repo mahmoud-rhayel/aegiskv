@@ -158,8 +158,6 @@ func newRaft(c *Config) (*raft, error) {
 	return r, nil
 }
 
-func (r *raft) hasLeader() bool { return r.lead != None }
-
 func (r *raft) softState() *SoftState { return &SoftState{Lead: r.lead, State: r.state} }
 
 func (r *raft) hardState() HardState {
