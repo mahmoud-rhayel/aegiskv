@@ -14,7 +14,7 @@ import (
 
 func TestInitLayoutAndPermissions(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "certs")
-	if _, err := Init(Options{Out: out, Nodes: 3, Encryption: true, Owner: Owner{-1, -1}, GrafanaOwner: Owner{-1, -1}}); err != nil {
+	if _, err := Init(Options{Out: out, Nodes: 3, Encryption: true, Owner: Owner{-1, -1}}); err != nil {
 		t.Fatal(err)
 	}
 	// Every private key and token is owner-only.
@@ -110,4 +110,16 @@ func contains(s []string, v string) bool {
 		}
 	}
 	return false
+}
+
+func TestParseServiceOwner(t *testing.T) {
+	dir, o, err := ParseServiceOwner("grafana=472:0")
+	if err != nil || dir != "grafana" || o.UID != 472 || o.GID != 0 {
+		t.Fatalf("got %q %+v %v", dir, o, err)
+	}
+	for _, bad := range []string{"", "grafana", "=1:1", "../x=1:1", "a/b=1:1", "grafana=", "grafana=x:y", "grafana=-1:0"} {
+		if _, _, err := ParseServiceOwner(bad); err == nil {
+			t.Errorf("ParseServiceOwner(%q) accepted", bad)
+		}
+	}
 }

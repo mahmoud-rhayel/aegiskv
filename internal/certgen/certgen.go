@@ -43,10 +43,13 @@ type Options struct {
 	// IfMissing makes Init a no-op when Out already holds a CA, so restarts
 	// of an init container never rotate credentials underneath a cluster.
 	IfMissing bool
-	// Owner applies to all service material; GrafanaOwner to grafana/.
-	Owner        Owner
-	GrafanaOwner Owner
-	Encryption   bool
+	// Owner applies to all generated material. ServiceOwners overrides it
+	// per top-level directory (for example "grafana" or "prometheus"), so a
+	// third-party container can keep its own non-root user and still read
+	// only its own directory.
+	Owner         Owner
+	ServiceOwners map[string]Owner
+	Encryption    bool
 }
 
 // Result reports what Init did.
@@ -81,7 +84,7 @@ func Init(o Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	w := writer{root: o.Out, owner: o.Owner}
+	w := writer{root: o.Out, owner: o.Owner, overrides: o.ServiceOwners}
 	w.file("ca/ca.crt", ca.CertPEM(), 0o644)
 	w.file("ca/ca.key", caKey, 0o600)
 
@@ -154,18 +157,26 @@ func Init(o Options) (Result, error) {
 	if _, err := rand.Read(pw); err != nil {
 		return Result{}, err
 	}
-	gw := writer{root: o.Out, owner: o.GrafanaOwner}
-	gw.file("grafana/admin_password", []byte(base64.RawURLEncoding.EncodeToString(pw)), 0o600)
-	if err := errors.Join(w.err, gw.err); err != nil {
-		return Result{}, err
+	w.file("grafana/admin_password", []byte(base64.RawURLEncoding.EncodeToString(pw)), 0o600)
+	if w.err != nil {
+		return Result{}, w.err
 	}
 	return Result{Dir: o.Out}, nil
 }
 
 type writer struct {
-	root  string
-	owner Owner
-	err   error
+	root      string
+	owner     Owner
+	overrides map[string]Owner
+	err       error
+}
+
+func (w *writer) ownerOf(rel string) Owner {
+	top, _, _ := strings.Cut(rel, "/")
+	if o, ok := w.overrides[top]; ok {
+		return o
+	}
+	return w.owner
 }
 
 func (w *writer) file(rel string, data []byte, perm os.FileMode) {
@@ -182,14 +193,27 @@ func (w *writer) file(rel string, data []byte, perm os.FileMode) {
 		w.err = err
 		return
 	}
-	if w.owner.UID >= 0 && w.owner != (Owner{}) {
+	if owner := w.ownerOf(rel); owner.UID >= 0 && owner != (Owner{}) {
 		for _, p := range []string{path, dir} {
-			if err := os.Lchown(p, w.owner.UID, w.owner.GID); err != nil {
+			if err := os.Lchown(p, owner.UID, owner.GID); err != nil {
 				w.err = fmt.Errorf("certgen: chown %s: %w", p, err)
 				return
 			}
 		}
 	}
+}
+
+// ParseServiceOwner parses "dir=uid:gid".
+func ParseServiceOwner(s string) (string, Owner, error) {
+	dir, owner, ok := strings.Cut(s, "=")
+	if !ok || dir == "" || strings.ContainsAny(dir, `/\.`) {
+		return "", Owner{}, fmt.Errorf("certgen: service owner %q: want dir=uid:gid", s)
+	}
+	o, err := ParseOwner(owner)
+	if err != nil || o.UID < 0 {
+		return "", Owner{}, fmt.Errorf("certgen: service owner %q: want dir=uid:gid", s)
+	}
+	return dir, o, nil
 }
 
 // ParseOwner parses "uid:gid"; empty means unchanged.
