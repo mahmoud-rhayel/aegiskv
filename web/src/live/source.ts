@@ -35,7 +35,7 @@ interface StatusJSON {
     last_index: number;
     snapshot_index: number;
     keys: number;
-    log_tail: { index: number; term: number; kind: string; key?: string }[] | null;
+    log_window: { index: number; term: number; kind: string; key?: string }[] | null;
   };
   transport: Record<string, PeerStats>;
   faults: { blocked_peers: number[] | null; latency_ms: number; jitter_ms: number; drop_rate: number; isolated: boolean };
@@ -290,7 +290,7 @@ export class LiveSource implements ClusterSource {
         lastIndex: r?.last_index ?? 0,
         snapshotIndex: r?.snapshot_index ?? 0,
         keys: r?.keys ?? 0,
-        log: (r?.log_tail ?? []).map((e) => ({ index: e.index, term: e.term, kind: asKind(e.kind), key: e.key })),
+        log: (r?.log_window ?? []).map((e) => ({ index: e.index, term: e.term, kind: asKind(e.kind), key: e.key })),
         recoversAt: st?.down_until ? Date.parse(st.down_until) : undefined,
         blocked: st?.faults.isolated ? this.ids.filter((x) => x !== id) : (st?.faults.blocked_peers ?? []),
         latencyMs: st?.faults.latency_ms ?? 0,

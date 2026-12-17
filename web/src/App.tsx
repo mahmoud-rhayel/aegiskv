@@ -172,7 +172,7 @@ export function App() {
         </div>
 
         <div className="xl:col-span-7">
-          <RaftLog nodes={view.nodes} />
+          <RaftLog nodes={view.nodes} sampled={!simulated} />
         </div>
         <div className="xl:col-span-5">
           <RoleTimeline samples={view.roles} ids={ids} />

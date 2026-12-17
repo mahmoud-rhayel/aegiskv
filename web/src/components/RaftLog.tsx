@@ -5,6 +5,8 @@ import { ROLE_COLOR, WARNING } from "../lib/theme";
 interface Props {
   nodes: NodeView[];
   cols?: number;
+  /** Live clusters are sampled per node, so rows can be taken at different moments. */
+  sampled?: boolean;
 }
 
 type CellState = "empty" | "snap" | "committed" | "pending" | "divergent";
@@ -19,16 +21,16 @@ function cellOf(n: NodeView, index: number, leaderLog: Map<number, LogSlot> | un
   return { state: index <= n.commitIndex ? "committed" : "pending", slot };
 }
 
-export function RaftLog({ nodes, cols = 16 }: Props) {
-  // Anchor the window just past the highest commit index so followers stay in
-  // view while the leader's uncommitted tail grows; the right column shows
-  // how far each log extends beyond the window.
+export function RaftLog({ nodes, cols = 16, sampled = false }: Props) {
+  // Anchor the window just past the leader's commit index (the highest one
+  // when there is no leader) so followers stay in view while the leader's
+  // uncommitted tail grows; the right column shows how far each log extends.
+  const leader = nodes.find((n) => n.role === "leader");
   const maxLast = Math.max(cols, ...nodes.map((n) => n.lastIndex));
-  const maxCommit = Math.max(0, ...nodes.map((n) => n.commitIndex));
-  const end = Math.min(maxLast, Math.max(cols, maxCommit + Math.floor(cols / 3)));
+  const anchor = leader ? leader.commitIndex : Math.max(0, ...nodes.map((n) => n.commitIndex));
+  const end = Math.min(maxLast, Math.max(cols, anchor + Math.floor(cols / 3)));
   const start = end - cols + 1;
   const indexes = Array.from({ length: cols }, (_, i) => start + i);
-  const leader = nodes.find((n) => n.role === "leader");
   const leaderLog = leader ? new Map(leader.log.map((s) => [s.index, s])) : undefined;
 
   return (
@@ -59,7 +61,7 @@ export function RaftLog({ nodes, cols = 16 }: Props) {
       <div className="overflow-x-auto">
         <div
           className="grid min-w-[560px] gap-[3px] text-[10px] tabular"
-          style={{ gridTemplateColumns: `52px repeat(${cols}, minmax(0, 1fr)) 92px` }}
+          style={{ gridTemplateColumns: `52px repeat(${cols}, minmax(0, 1fr)) minmax(92px, max-content)` }}
           role="table"
           aria-label="Last log entries of every node, aligned by index. Each cell shows the entry's term."
         >
@@ -71,7 +73,7 @@ export function RaftLog({ nodes, cols = 16 }: Props) {
               {i % 4 === 0 || i === start ? i : ""}
             </div>
           ))}
-          <div role="columnheader" className="text-right text-text-3">
+          <div role="columnheader" className="whitespace-nowrap pl-2 text-right text-text-3">
             commit / last
           </div>
           {nodes.map((n) => {
@@ -115,7 +117,7 @@ export function RaftLog({ nodes, cols = 16 }: Props) {
                     </div>
                   );
                 })}
-                <div role="cell" className="flex items-center justify-end gap-1 font-mono text-text-2">
+                <div role="cell" className="flex items-center justify-end gap-1 whitespace-nowrap pl-2 font-mono text-text-2">
                   {n.commitIndex}
                   <span className="text-text-3">/</span>
                   <span className={n.lastIndex > end ? "text-text" : "text-text-3"}>{n.lastIndex}</span>
@@ -127,7 +129,9 @@ export function RaftLog({ nodes, cols = 16 }: Props) {
         </div>
       </div>
       <p className="mt-2 text-[11px] text-text-3">
-        Numbers are entry terms (· marks the no-op a new leader appends). The white tick is each node's commit index.
+        Numbers are entry terms (· marks the no-op a new leader appends). The white tick is each node&apos;s commit index.
+        {sampled &&
+          " Each node is sampled separately, so under heavy write load a row can sit outside this window; its commit and last index stay on the right."}
       </p>
     </section>
   );
