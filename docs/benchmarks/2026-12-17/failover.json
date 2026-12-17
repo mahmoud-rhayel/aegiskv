@@ -1,0 +1,46 @@
+{
+  "started_at": "2026-12-17T05:17:44.13584636Z",
+  "duration_sec": 20,
+  "concurrency": 64,
+  "value_size_bytes": 256,
+  "keys": 100000,
+  "read_ratio": 0,
+  "gomaxprocs": 4,
+  "total": {
+    "count": 110198,
+    "errors": 1,
+    "throughput_ops_per_sec": 5509.9,
+    "mean_ms": 11.594,
+    "p50_ms": 8.61,
+    "p95_ms": 25.687,
+    "p99_ms": 38.405,
+    "p999_ms": 786.176,
+    "max_ms": 1293.406
+  },
+  "writes": {
+    "count": 110198,
+    "errors": 1,
+    "throughput_ops_per_sec": 5509.9,
+    "mean_ms": 11.594,
+    "p50_ms": 8.61,
+    "p95_ms": 25.687,
+    "p99_ms": 38.405,
+    "p999_ms": 786.176,
+    "max_ms": 1293.406
+  },
+  "reads": {
+    "count": 0,
+    "errors": 0,
+    "throughput_ops_per_sec": 0,
+    "mean_ms": 0,
+    "p50_ms": 0,
+    "p95_ms": 0,
+    "p99_ms": 0,
+    "p999_ms": 0,
+    "max_ms": 0
+  },
+  "first_error": "rpc error: code = Aborted desc = lost contact with the leader mid-request; outcome unknown",
+  "errors_by_code": {
+    "Aborted": 1
+  }
+}
