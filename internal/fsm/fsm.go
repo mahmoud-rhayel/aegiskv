@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -54,8 +55,10 @@ type Result struct {
 	Err     error
 }
 
-// FSM is the state machine. Apply, BeginSnapshot and Restore must be called
-// from a single goroutine (the Raft loop); reads are safe concurrently.
+// FSM is the state machine. Apply, BeginSnapshot and Restore must not run
+// concurrently with each other (the node serialises them); reads are safe
+// concurrently. Applied and Stats never wait for a restore, so the Raft loop
+// can keep answering peers while a large snapshot is being installed.
 type FSM struct {
 	opts       Options
 	kvDir      string
@@ -66,6 +69,9 @@ type FSM struct {
 
 	mu    sync.RWMutex // guards store (swapped by Restore)
 	store *bitcask.Store
+
+	applied atomic.Uint64                 // last applied index, readable without mu
+	stats   atomic.Pointer[bitcask.Stats] // last stats, served while a restore holds mu
 }
 
 // Open opens the state machine, finishing an interrupted restore and
@@ -113,6 +119,8 @@ func Open(opts Options) (*FSM, error) {
 		return nil, err
 	}
 	f.store = store
+	f.applied.Store(store.AppliedSeq())
+	f.Stats() // prime the cache served while a restore holds the lock
 	return f, nil
 }
 
@@ -174,12 +182,8 @@ func (f *FSM) swapIn() error {
 	return os.RemoveAll(old)
 }
 
-// Applied returns the last applied Raft index.
-func (f *FSM) Applied() uint64 {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	return f.store.AppliedSeq()
-}
+// Applied returns the last applied Raft index. It never blocks.
+func (f *FSM) Applied() uint64 { return f.applied.Load() }
 
 // EncodePut builds a PUT command.
 func EncodePut(key, value []byte, expireAt int64) ([]byte, error) {
@@ -256,6 +260,7 @@ func (f *FSM) Apply(entries []raft.Entry) ([]Result, error) {
 			return nil, fmt.Errorf("fsm: mark applied: %w", err)
 		}
 	}
+	f.applied.Store(store.AppliedSeq())
 	return results, nil
 }
 
@@ -273,11 +278,19 @@ func (f *FSM) Scan(prefix, startAfter []byte, limit int, keysOnly bool) ([]bitca
 	return f.store.Scan(prefix, startAfter, limit, keysOnly)
 }
 
-// Stats returns engine statistics.
+// Stats returns engine statistics. While a restore is swapping engines it
+// returns the last value instead of waiting.
 func (f *FSM) Stats() bitcask.Stats {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	return f.store.Stats()
+	if !f.mu.TryRLock() {
+		if st := f.stats.Load(); st != nil {
+			return *st
+		}
+		f.mu.RLock() // only before the cache is primed in Open
+	}
+	st := f.store.Stats()
+	f.mu.RUnlock()
+	f.stats.Store(&st)
+	return st
 }
 
 // MaybeMerge compacts the engine if enough space is reclaimable.
@@ -413,7 +426,9 @@ func (f *FSM) ReceiveSnapshot(index, term uint64, r io.Reader, wantSHA256 func()
 }
 
 // Restore replaces the state machine with the snapshot at path. The new
-// engine is built beside the old one and swapped in atomically.
+// engine is built beside the live one, which keeps serving reads meanwhile;
+// only the final close-rename-reopen holds the lock. Must not run
+// concurrently with Apply or BeginSnapshot.
 func (f *FSM) Restore(path string, index, term uint64) error {
 	info, err := ValidateSnapshotFile(path, f.snapSealer)
 	if err != nil {
@@ -421,11 +436,6 @@ func (f *FSM) Restore(path string, index, term uint64) error {
 	}
 	if info.Index != index || info.Term != term {
 		return fmt.Errorf("%w: expected (%d,%d), file has (%d,%d)", ErrBadSnapshot, index, term, info.Index, info.Term)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.store.Close(); err != nil {
-		return err
 	}
 	restore := filepath.Join(f.opts.Dir, restoreDirName)
 	if err := os.RemoveAll(restore); err != nil {
@@ -442,12 +452,17 @@ func (f *FSM) Restore(path string, index, term uint64) error {
 	})
 	if err != nil {
 		_ = os.RemoveAll(restore)
-		if s, oerr := f.openStore(); oerr == nil {
-			f.store = s
-		}
 		return fmt.Errorf("fsm: restore: %w", err)
 	}
+	// The marker is the commit point: after a crash from here on,
+	// recoverRestore finishes the swap.
 	if err := fsutil.WriteFileAtomic(filepath.Join(restore, restoreMarker), []byte("ok"), 0o600); err != nil {
+		return err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.store.Close(); err != nil {
 		return err
 	}
 	if err := f.swapIn(); err != nil {
@@ -458,6 +473,7 @@ func (f *FSM) Restore(path string, index, term uint64) error {
 		return err
 	}
 	f.store = s
+	f.applied.Store(s.AppliedSeq())
 	f.log.Info("fsm: restored from snapshot", "index", index, "term", term, "keys", info.Records)
 	return nil
 }

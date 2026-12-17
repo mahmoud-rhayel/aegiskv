@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mahmoud-rhayel/aegiskv/internal/raft"
 	"github.com/mahmoud-rhayel/aegiskv/internal/seal"
@@ -249,5 +250,77 @@ func TestPruneSnapshots(t *testing.T) {
 	refs, _ := f.Snapshots()
 	if len(refs) != 2 || refs[0].Index != 3 || refs[1].Index != 4 {
 		t.Fatalf("snapshots after prune: %+v", refs)
+	}
+}
+
+// Installing a large snapshot must not stall the Raft loop: Applied and Stats
+// answer at once, and reads keep serving the old state until the swap.
+func TestRestoreDoesNotBlockLoopCalls(t *testing.T) {
+	kr, _ := seal.GenerateKeyring()
+	src := newFSM(t, t.TempDir(), kr)
+	defer src.Close()
+	const n = 60000
+	ents := make([]raft.Entry, 0, n)
+	for i := 1; i <= n; i++ {
+		ents = append(ents, putEntry(t, uint64(i), fmt.Sprintf("key-%06d", i), fmt.Sprintf("value-%0200d", i)))
+	}
+	if _, err := src.Apply(ents); err != nil {
+		t.Fatal(err)
+	}
+	job, err := src.BeginSnapshot(n, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := job.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := newFSM(t, t.TempDir(), kr)
+	defer dst.Close()
+	if _, err := dst.Apply([]raft.Entry{putEntry(t, 1, "old", "state")}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	sum := sha256.Sum256(raw)
+	recv, err := dst.ReceiveSnapshot(n, 1, bytes.NewReader(raw), func() []byte { return sum[:] })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- dst.Restore(recv, n, 1) }()
+	var calls int
+	var worst time.Duration
+	for restoring := true; restoring; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			restoring = false
+		default:
+			start := time.Now()
+			applied := dst.Applied()
+			_ = dst.Stats()
+			if d := time.Since(start); d > worst {
+				worst = d
+			}
+			if applied != 1 && applied != n {
+				t.Fatalf("applied = %d mid-restore", applied)
+			}
+			calls++
+			time.Sleep(200 * time.Microsecond)
+		}
+	}
+	t.Logf("%d probes during the restore, slowest %v", calls, worst)
+	if worst > 50*time.Millisecond {
+		t.Fatalf("Applied/Stats blocked for %v during restore", worst)
+	}
+	if dst.Applied() != n || dst.Stats().Keys != n {
+		t.Fatalf("after restore applied=%d keys=%d", dst.Applied(), dst.Stats().Keys)
+	}
+	if _, _, ok, _ := dst.Get([]byte("old")); ok {
+		t.Fatal("pre-snapshot state survived the restore")
 	}
 }

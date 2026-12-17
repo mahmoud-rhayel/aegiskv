@@ -429,7 +429,7 @@ func TestClusterReplicatesOverMTLS(t *testing.T) {
 	}
 	c.waitConverged(10 * time.Second)
 	c.checkNoSplitBrain()
-	if s := c.get(lead).Status(); len(s.Progress) != 2 || len(s.LogTail) == 0 {
+	if s := c.get(lead).Status(); len(s.Progress) != 2 || len(s.LogWindow) == 0 {
 		t.Fatalf("leader status incomplete: %+v", s)
 	}
 }
