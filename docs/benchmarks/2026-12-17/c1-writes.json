@@ -1,0 +1,42 @@
+{
+  "started_at": "2026-12-17T05:14:04.986458343Z",
+  "duration_sec": 20,
+  "concurrency": 1,
+  "value_size_bytes": 256,
+  "keys": 100000,
+  "read_ratio": 0,
+  "gomaxprocs": 4,
+  "total": {
+    "count": 12112,
+    "errors": 0,
+    "throughput_ops_per_sec": 605.6,
+    "mean_ms": 1.637,
+    "p50_ms": 1.566,
+    "p95_ms": 2.271,
+    "p99_ms": 3.729,
+    "p999_ms": 6.818,
+    "max_ms": 23.307
+  },
+  "writes": {
+    "count": 12112,
+    "errors": 0,
+    "throughput_ops_per_sec": 605.6,
+    "mean_ms": 1.637,
+    "p50_ms": 1.566,
+    "p95_ms": 2.271,
+    "p99_ms": 3.729,
+    "p999_ms": 6.818,
+    "max_ms": 23.307
+  },
+  "reads": {
+    "count": 0,
+    "errors": 0,
+    "throughput_ops_per_sec": 0,
+    "mean_ms": 0,
+    "p50_ms": 0,
+    "p95_ms": 0,
+    "p99_ms": 0,
+    "p999_ms": 0,
+    "max_ms": 0
+  }
+}
