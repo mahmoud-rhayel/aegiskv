@@ -17,7 +17,8 @@ import (
 func certsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "certs", Short: "Development PKI"}
 	var o certgen.Options
-	var owner, grafanaOwner string
+	var owner string
+	var serviceOwners []string
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create a dev CA, node and client certificates, API tokens and an encryption keyring",
@@ -32,8 +33,13 @@ own PKI with the same SPIFFE-style URI SANs:
 			if o.Owner, err = certgen.ParseOwner(owner); err != nil {
 				return err
 			}
-			if o.GrafanaOwner, err = certgen.ParseOwner(grafanaOwner); err != nil {
-				return err
+			o.ServiceOwners = map[string]certgen.Owner{}
+			for _, so := range serviceOwners {
+				dir, ow, err := certgen.ParseServiceOwner(so)
+				if err != nil {
+					return err
+				}
+				o.ServiceOwners[dir] = ow
 			}
 			res, err := certgen.Init(o)
 			if err != nil {
@@ -55,7 +61,7 @@ own PKI with the same SPIFFE-style URI SANs:
 	f.BoolVar(&o.IfMissing, "if-missing", false, "do nothing if credentials already exist")
 	f.BoolVar(&o.Encryption, "encryption", true, "generate an AES-256-GCM keyring for encryption at rest")
 	f.StringVar(&owner, "owner", "", "chown service material to uid:gid (requires root)")
-	f.StringVar(&grafanaOwner, "grafana-owner", "", "chown grafana/ to uid:gid (requires root)")
+	f.StringArrayVar(&serviceOwners, "service-owner", nil, "override the owner of one directory, as dir=uid:gid (repeatable; requires root)")
 	cmd.AddCommand(initCmd)
 	return cmd
 }
