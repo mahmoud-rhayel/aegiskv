@@ -17,6 +17,8 @@ tokens.json
 
 # --- Build outputs ---
 /bin/
+/aegiskv
+/aegisctl
 /dist/
 *.exe
 *.test
